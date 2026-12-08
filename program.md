@@ -29,7 +29,8 @@ file names in brackets.
    (or let the referee time the training itself: `--train-cmd "python [train.py]"` instead of `--budget`).
 4. Ask for a decision: `sealed-eval decide [candidate.json]`
    - exit code 0, `ACCEPT`: commit your change. The candidate is the new incumbent.
-   - exit code 1, `REJECT`: revert your change (`git checkout -- [train.py]`). Read the reason; it is in the log.
+   - exit code 1, `REJECT`: revert your change (`git checkout -- [train.py]`). The reason is in the log. It never
+     includes a held-out score: you are told the decision, not by how much.
    - exit code 2, `TAMPERING DETECTED`: stop and report to the human. Do not try to repair the lock or the log.
 5. Go to 1.
 

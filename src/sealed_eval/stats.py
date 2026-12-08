@@ -7,6 +7,11 @@ def bootstrap_test(diffs, alpha=0.05, n_boot=10000, seed=0):
 
     Accept when the (1 - alpha) lower bound is above zero. The studentised bootstrap is used because the
     plain percentile bootstrap is too narrow at the 10 to 40 seeds a research loop can afford.
+
+    Not the default: its false-accept rate is only approximately alpha. Measured at alpha 0.05 (see
+    examples/false_accept_simulation.py): about 0.05 for normal differences, 0.07 for heavy tails, 0.09 to 0.13
+    for skewed losses, and 0.13 to 0.60 when a candidate is slightly better on most seeds and fails badly on a
+    few. Use it for metrics with no known range; otherwise use sequential_test.
     """
     d = np.asarray(diffs, dtype=float)
     n = len(d)
@@ -31,9 +36,12 @@ def betting_wealth(xs, cap=0.9):
 
     W_t = prod(1 + lam_i * x_i), where the bet lam_i in [0, cap] depends only on x_1..x_{i-1}. Under H0 this is
     a non-negative supermartingale, so by Ville's inequality P(W_t >= 1/alpha at any t) <= alpha: the loop may
-    look after every seed and stop the first time the wealth crosses 1/alpha. The bet is the approximate
-    growth-rate-optimal plug-in mean / (variance + mean^2) of Waudby-Smith and Ramdas (2024), "Estimating
-    means of bounded random variables by betting", with one prior observation (mean 0, square 1).
+    look after every seed and stop the first time the wealth crosses 1/alpha. This is the one-sided capital
+    process of Waudby-Smith and Ramdas (2024), "Estimating means of bounded random variables by betting", with
+    their aGRAPA bet (approximate growth-rate-adaptive: past mean / (past variance + past mean^2)), truncated
+    to [0, cap] and started from one prior observation (mean 0, square 1). Validity needs only that each x is
+    in [-1, 1] with conditional mean <= 0 under H0, and that the bet uses past data only; it does not depend
+    on the choice of bet.
     """
     xs = np.asarray(xs, dtype=float)
     if np.any(np.abs(xs) > 1 + 1e-12):

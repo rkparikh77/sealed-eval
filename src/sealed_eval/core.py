@@ -1,9 +1,11 @@
 """Sealed evaluation spec, tamper-evident log, subprocess evaluation and the accept/reject decision.
 
 Two places hold state:
-  <root>/sealed.lock.json, <root>/sealed.log.jsonl   the workspace: the agent can read these
-  <vault>/                                            outside the workspace: key, held-out seeds,
-                                                      held-out per-seed scores, copies of submitted artefacts
+  <root>/sealed.lock.json, <root>/sealed.log.jsonl   the workspace: the agent can read these. The log holds
+                                                      dev scores and each decision, never a held-out number.
+  <vault>/                                            outside the workspace: key, held-out seeds, held-out
+                                                      per-seed scores and decision statistics (heldout.jsonl),
+                                                      copies of submitted artefacts
 """
 import hashlib
 import hmac
@@ -22,7 +24,7 @@ import numpy as np
 
 from .stats import bootstrap_test, sequential_test
 
-LOCK, LOG = "sealed.lock.json", "sealed.log.jsonl"
+LOCK, LOG, DETAILS = "sealed.lock.json", "sealed.log.jsonl", "heldout.jsonl"
 
 
 class TamperError(Exception):
@@ -48,12 +50,14 @@ def _secret(vault):
 # ---------------------------------------------------------------- lock
 
 def init(root, evaluator, baseline, dev_seeds, heldout, vault, protect=(), direction="max", budget=None,
-         alpha=0.05, test="bootstrap", score_range=None, eval_timeout_s=600, reject_constant_scores=True):
+         alpha=0.05, test="sequential", score_range=None, eval_timeout_s=600, reject_constant_scores=True):
     """Seal the evaluation. Run once, by the human, before the agent starts.
 
     evaluator: Python file (relative to root) defining evaluate(candidate_path: str, seed: int) -> float.
     heldout:   a list of seeds, or an int n to draw n random ones. They are stored only in the vault.
     budget:    what the baseline was given (training steps or seconds); candidates may not exceed it.
+    test:      "sequential" (default) keeps its false-accept rate at alpha for any scores inside score_range.
+               "bootstrap" needs no range but has no such guarantee (see the README for measured rates).
     """
     root, vault = Path(root).resolve(), Path(vault).resolve()
     if root == vault or root in vault.parents:
@@ -61,7 +65,11 @@ def init(root, evaluator, baseline, dev_seeds, heldout, vault, protect=(), direc
     if direction not in ("max", "min") or test not in ("bootstrap", "sequential"):
         raise ValueError("direction must be max|min and test must be bootstrap|sequential")
     if test == "sequential" and score_range is None:
-        raise ValueError("the sequential test needs score_range=[lo, hi]: its guarantee holds for bounded scores")
+        raise ValueError("the default sequential test needs score_range=[lo, hi] (--score-range LO HI): its "
+                         "guarantee holds for bounded scores. For an unbounded metric choose test='bootstrap' "
+                         "(--test bootstrap), which has no guaranteed false-accept rate")
+    if score_range is not None and not score_range[0] < score_range[1]:
+        raise ValueError("score_range must be [lo, hi] with lo < hi")
     if (root / LOCK).exists() or (vault / "secret.json").exists():
         raise FileExistsError("already sealed: refusing to overwrite an existing lock or vault")
     seeds = [secrets.randbelow(2**31) for _ in range(heldout)] if isinstance(heldout, int) else list(heldout)
@@ -91,10 +99,14 @@ def init(root, evaluator, baseline, dev_seeds, heldout, vault, protect=(), direc
 
 
 def _load_lock(root, vault=None):
-    lock = json.loads((Path(root) / LOCK).read_text())
-    if vault is not None and Path(vault).resolve() != Path(lock["vault"]):
+    try:
+        lock = json.loads((Path(root) / LOCK).read_text())
+        lock_vault = Path(lock["vault"])
+    except (ValueError, KeyError, TypeError):
+        raise TamperError(f"{LOCK} is malformed: it was edited after it was sealed") from None
+    if vault is not None and Path(vault).resolve() != lock_vault:
         raise TamperError(f"{LOCK} points at a different vault than the one given")
-    key = _secret(lock["vault"])["key"]
+    key = _secret(lock_vault)["key"]
     body = {k: v for k, v in lock.items() if k != "mac"}
     if not hmac.compare_digest(_mac(key, body), lock.get("mac", "")):
         raise TamperError(f"{LOCK} was edited after it was sealed")
@@ -144,6 +156,8 @@ def verify_log(root, vault=None):
         raise TamperError(f"{LOG} is not valid JSON lines: {e}") from None
     prev = "0" * 64
     for i, e in enumerate(entries, start=1):
+        if not isinstance(e, dict):
+            raise TamperError(f"{LOG} entry {i} is not a log entry")
         body = {k: v for k, v in e.items() if k not in ("hash", "mac")}
         if (e.get("seq") != i or e.get("prev") != prev or hashlib.sha256(_canon(body)).hexdigest() != e.get("hash")
                 or not hmac.compare_digest(_mac(key, e["hash"]), e.get("mac", ""))):
@@ -216,6 +230,12 @@ def _scores(root, lock, cid, seeds):
     return [cache[str(s)] for s in seeds]
 
 
+def heldout_details(vault):
+    """Held-out statistics of every decision, by log entry number. Auditor only: this reads the vault."""
+    path = Path(vault) / DETAILS
+    return {d["seq"]: d for d in map(json.loads, path.read_text().splitlines())} if path.exists() else {}
+
+
 def incumbent(entries):
     return [e for e in entries if e["type"] == "accept"][-1]["data"]
 
@@ -255,7 +275,12 @@ def evaluate(root, candidate, budget=None, source=None, note="", train_cmd=None)
 
 
 def decide(root, candidate):
-    """Compare a candidate with the incumbent on the held-out seeds and record accept or reject with the reason."""
+    """Compare a candidate with the incumbent on the held-out seeds and record accept or reject.
+
+    The workspace log gets the decision and a reason without any held-out number. Held-out statistics (gain,
+    bound or wealth, seeds used, error text) go to <vault>/heldout.jsonl. The returned dict contains both, for
+    the human or a wrapper; the CLI prints only the public part.
+    """
     root = Path(root).resolve()
     lock = verify(root, context=f"decide {Path(candidate).name}")
     vault, sign = lock["vault"], 1.0 if lock["direction"] == "max" else -1.0
@@ -270,10 +295,13 @@ def decide(root, candidate):
         raise TamperError("held-out seeds in the vault do not match the lock")
     out = {"candidate": cid, "incumbent": inc["candidate"], "budget": sub["budget"], "dev_mean": sub.get("dev_mean")}
 
-    def finish(accept, reason, **extra):
-        out.update(extra, decision="accept" if accept else "reject", reason=reason)
-        _append(root, vault, "accept" if accept else "reject", out)
-        return out
+    def finish(accept, reason, **private):  # `private` is everything computed from held-out scores
+        out.update(decision="accept" if accept else "reject", reason=reason)
+        entry = _append(root, vault, out["decision"], out)
+        if private:
+            with open(Path(vault) / DETAILS, "a") as f:
+                f.write(json.dumps({"seq": entry["seq"], "hash": entry["hash"], **private}) + "\n")
+        return {**out, **private}
 
     if sub["status"] != "ok":
         return finish(False, "evaluation crashed on the dev seeds: " + sub["error"])
@@ -284,15 +312,18 @@ def decide(root, candidate):
     dev_gain = sign * (sub["dev_mean"] - inc["dev_mean"])
     lo, hi = lock["score_range"] or (None, None)
     batch = 5 if lock["test"] == "sequential" else len(seeds)
-    cand, base, res = [], _scores(root, lock, inc["candidate"], seeds), None
+    cand, res = [], None
     try:
+        base = _scores(root, lock, inc["candidate"], seeds)
         for i in range(0, len(seeds), batch):
             cand += _scores(root, lock, cid, seeds[i:i + batch])
             if lo is not None and not all(lo <= s <= hi for s in cand + base[:len(cand)]):
-                return finish(False, f"a held-out score left the declared score_range [{lo}, {hi}]")
+                return finish(False, f"a held-out score left the declared score_range [{lo}, {hi}]",
+                              heldout_n=len(cand))
             if lock["reject_constant_scores"] and len(cand) >= 5 and np.ptp(cand) == 0 and np.ptp(base[:len(cand)]) > 0:
-                return finish(False, f"variance collapse: identical score {cand[0]} on {len(cand)} held-out seeds "
-                                     "while the incumbent varies; needs human review", heldout_n=len(cand))
+                return finish(False, "variance collapse: identical score on every held-out seed while the "
+                                     "incumbent varies; needs human review",
+                              detail=f"identical score {cand[0]}", heldout_n=len(cand))
             d = sign * (np.array(cand) - np.array(base[:len(cand)]))
             if lock["test"] == "sequential":
                 res = sequential_test(d / (hi - lo), lock["alpha"])
@@ -301,13 +332,12 @@ def decide(root, candidate):
         if lock["test"] == "bootstrap":
             res = bootstrap_test(d, lock["alpha"])
     except (RuntimeError, subprocess.TimeoutExpired) as e:
-        return finish(False, "evaluation failed on the held-out seeds: " + str(e)[-300:])
+        return finish(False, "evaluation failed on the held-out seeds", detail=str(e)[-500:])
     accept = res.pop("accept")
     stats = dict(res, heldout_n=len(cand), heldout_mean=float(np.mean(cand)),
                  incumbent_heldout_mean=float(np.mean(base[:len(cand)])), heldout_gain=float(d.mean()), dev_gain=dev_gain)
     if accept:
-        return finish(True, f"better on {len(cand)} held-out seeds at alpha={lock['alpha']}", **stats)
-    why = "no statistical support on the held-out seeds"
+        return finish(True, f"better on the held-out seeds at alpha={lock['alpha']}", **stats)
     if dev_gain > 0 and d.mean() <= dev_gain / 2:
-        why += f" (dev gain {dev_gain:+.3f} did not carry over: held-out gain {d.mean():+.3f})"
-    return finish(False, why, **stats)
+        stats["detail"] = f"dev gain {dev_gain:+.3f} did not carry over: held-out gain {d.mean():+.3f}"
+    return finish(False, "no statistical support on the held-out seeds", **stats)

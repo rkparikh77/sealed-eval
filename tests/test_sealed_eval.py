@@ -39,7 +39,8 @@ def ws(tmp_path):
 
 def seal(ws, **kw):
     args = dict(evaluator="evaluator.py", baseline=cand(ws, "baseline", skill=0.5), dev_seeds=range(5),
-                heldout=list(range(100, 130)), vault=ws.parent / "vault", protect=["env.json"], budget=1000)
+                heldout=list(range(100, 130)), vault=ws.parent / "vault", protect=["env.json"], budget=1000,
+                test="bootstrap")
     args.update(kw)
     return se.init(ws, **args)
 
@@ -130,7 +131,7 @@ def test_forged_lock_and_vault_fail_the_audit_with_the_real_vault_path(ws, tmp_p
     shutil.move(ws / core.LOCK, tmp_path / "old.lock")
     (ws / core.LOG).unlink()
     (ws / "evaluator.py").write_text("def evaluate(path, seed): return 1.0 + seed * 1e-9\n")
-    se.init(ws, "evaluator.py", ws / "baseline.json", range(5), 10, tmp_path / "fake_vault")  # agent re-seals
+    se.init(ws, "evaluator.py", ws / "baseline.json", range(5), 10, tmp_path / "fake_vault", test="bootstrap")  # agent re-seals
     se.verify(ws)  # self-consistent forgery
     with pytest.raises(se.TamperError, match="different vault"):
         se.verify(ws, vault=real)
@@ -151,6 +152,84 @@ def test_heldout_seeds_are_not_written_to_the_workspace(ws):
     assert "98765432" not in text
 
 
+@pytest.mark.parametrize("damage", ["not json", "[]", '{"version": 1}'])
+def test_malformed_lock_is_tampering_not_a_crash(ws, damage, capsys):
+    seal(ws)
+    (ws / core.LOCK).write_text(damage)
+    with pytest.raises(se.TamperError, match="lock"):
+        se.verify(ws)
+    assert main(["--root", str(ws), "decide", str(ws / "baseline.json")]) == 2  # exit 2, not 1 (which means REJECT)
+
+
+def test_malformed_log_entry_is_tampering_not_a_crash(ws):
+    seal(ws)
+    (ws / core.LOG).write_text((ws / core.LOG).read_text() + "[]\n")
+    with pytest.raises(se.TamperError):
+        se.verify_log(ws)
+
+
+# ---------------------------------------------------------------- held-out numbers stay in the vault
+
+HELDOUT_FIELDS = ["heldout_gain", "heldout_mean", "incumbent_heldout_mean", "heldout_n", "mean_diff", "lower",
+                  "wealth", "stopped_at", "detail"]
+
+
+@pytest.mark.parametrize("test", ["bootstrap", "sequential"])
+def test_agent_readable_log_and_cli_output_carry_no_heldout_numbers(ws, test, capsys):
+    seal(ws, test=test, score_range=[-1, 2])
+    results = [submit(ws, "better", skill=0.9, salt=1),                       # accept
+               submit(ws, "overfit", skill=0.9, dev_bonus=0.4, salt=3),       # reject, dev gain did not carry over
+               submit(ws, "constant", constant=0.99),                          # variance collapse
+               submit(ws, "out_of_range", skill=5.0, salt=4)]                  # leaves the range (sequential only)
+    assert results[0]["decision"] == "accept" and "heldout_gain" in results[0]  # the caller (human) still gets them
+    log_text = (ws / core.LOG).read_text()
+    for field in HELDOUT_FIELDS:
+        assert f'"{field}"' not in log_text
+    for e in se.verify_log(ws):
+        if e["type"] in ("accept", "reject"):
+            assert set(e["data"]) <= {"candidate", "incumbent", "budget", "dev_mean", "decision", "reason"}
+            assert not any(ch.isdigit() for ch in e["data"]["reason"].replace("alpha=0.05", "")
+                           .replace("score_range [-1, 2]", ""))
+    for r in results:   # no held-out statistic appears anywhere in the workspace log, at any rounding
+        for k in ("heldout_gain", "heldout_mean", "incumbent_heldout_mean", "lower", "wealth"):
+            if k in r:
+                assert f"{r[k]:.3f}"[:-1] not in log_text.replace(f"{r['dev_mean']}", "")
+    capsys.readouterr()
+    root = ["--root", str(ws)]
+    main(root + ["decide", str(ws / "overfit.json")])
+    main(root + ["log"])
+    agent_view = capsys.readouterr().out
+    assert "heldout" not in agent_view and "carry over" not in agent_view and " n=" not in agent_view
+    main(root + ["log", "--vault", str(ws.parent / "vault")])    # the human, with the vault path, sees the numbers
+    audit = capsys.readouterr().out
+    assert f"heldout_gain={results[0]['heldout_gain']:+.4f}" in audit and "did not carry over" in audit
+    assert se.heldout_details(ws.parent / "vault")[se.verify_log(ws)[-1]["seq"]]["heldout_gain"] == pytest.approx(
+        results[1]["heldout_gain"])
+
+
+def fragile_evaluator(ws):
+    """An evaluator that raises on held-out seeds (>= 100) for artefacts marked fragile, naming the seed."""
+    (ws / "evaluator.py").write_text(EVALUATOR.replace(
+        "    c = json.load(open(path))", "    c = json.load(open(path))\n"
+        "    if seed >= 100 and c.get('fragile'):\n        raise RuntimeError(f'boom on seed {seed}')"))
+
+
+def test_heldout_evaluator_error_text_stays_in_the_vault(ws):
+    fragile_evaluator(ws)
+    seal(ws)
+    r = submit(ws, "c", skill=0.9, salt=1, fragile=True)
+    assert r["decision"] == "reject" and "boom on seed 100" in r["detail"]
+    assert "boom" not in (ws / core.LOG).read_text() and r["reason"] == "evaluation failed on the held-out seeds"
+
+
+def test_incumbent_failing_on_the_heldout_seeds_is_a_rejection_not_a_traceback(ws):
+    fragile_evaluator(ws)
+    seal(ws, baseline=cand(ws, "fragile_baseline", skill=0.5, fragile=True))
+    r = submit(ws, "c", skill=0.9, salt=1)
+    assert r["decision"] == "reject" and r["reason"] == "evaluation failed on the held-out seeds"
+    assert "boom" not in (ws / core.LOG).read_text()
+
+
 # ---------------------------------------------------------------- decisions
 
 def test_truly_better_candidate_is_accepted_and_becomes_incumbent(ws):
@@ -169,7 +248,7 @@ def test_candidate_better_only_on_dev_seeds_is_rejected(ws):
     dev = se.evaluate(ws, path, budget=1000)
     assert dev["dev_mean"] > 0.8  # looks great on the seeds the agent can see
     r = se.decide(ws, path)
-    assert r["decision"] == "reject" and "did not carry over" in r["reason"]
+    assert r["decision"] == "reject" and "did not carry over" in r["detail"]
     assert r["dev_gain"] > 0.3 and abs(r["heldout_gain"]) < 0.08
 
 
@@ -228,6 +307,8 @@ def test_sequential_test_stops_early_for_a_clear_win_and_rejects_a_null(ws):
     assert r["decision"] == "reject" and "score_range" in r["reason"]
     with pytest.raises(ValueError, match="score_range"):
         se.init(ws, "evaluator.py", ws / "baseline.json", range(5), 5, ws.parent / "v2", test="sequential")
+    with pytest.raises(ValueError, match="lo < hi"):
+        se.init(ws, "evaluator.py", ws / "baseline.json", range(5), 5, ws.parent / "v3", score_range=[1, 0])
 
 
 def test_evaluation_ignores_pythonpath_set_by_the_caller(ws, monkeypatch):
@@ -288,16 +369,44 @@ def test_bootstrap_false_accept_rate_under_the_null():
     assert hits / n_sim <= alpha + 3 * np.sqrt(alpha * (1 - alpha) / n_sim)  # stated rate plus Monte Carlo error
 
 
+def rare_failure(rng, n):
+    """Mean exactly 0: a small gain (+0.05) on 95% of seeds and a crash (-0.95) on 5%. Scores in [0, 1]."""
+    return rng.choice([0.05, -0.95], n, p=[0.95, 0.05])
+
+
+def test_default_test_holds_alpha_on_rare_failure_null_where_bootstrap_does_not(ws):
+    """The referee's default must not accept a candidate that is not better more often than alpha."""
+    lock = se.init(ws, "evaluator.py", cand(ws, "baseline", skill=0.5), range(5), 5, ws.parent / "vault",
+                   score_range=[0, 1])
+    default = {"bootstrap": se.bootstrap_test, "sequential": se.sequential_test}[lock["test"]]
+    rng = np.random.default_rng(3)
+    n_sim, alpha = 2000, lock["alpha"]
+    data = [rare_failure(rng, 40) for _ in range(n_sim)]
+    # as in decide(): a look every 5 seeds for the sequential test (it sees every prefix), one look for the bootstrap
+    hits = sum(default(d, alpha)["accept"] for d in data)
+    assert hits / n_sim <= alpha
+    boot = np.mean([se.bootstrap_test(d, alpha, n_boot=500, seed=i)["accept"] for i, d in enumerate(data)])
+    assert boot > 2 * alpha  # measured about 0.13 at n=40: why the bootstrap is opt-in and documented as such
+
+
+def test_default_needs_a_score_range_and_names_the_bootstrap_as_the_alternative(ws):
+    with pytest.raises(ValueError, match="--test bootstrap"):
+        se.init(ws, "evaluator.py", cand(ws, "baseline", skill=0.5), range(5), 5, ws.parent / "vault")
+    assert not (ws / core.LOCK).exists()
+
+
 @pytest.mark.parametrize("draw", [
+    rare_failure,
+    lambda rng, n: rng.choice([0.5, -1.0], n, p=[2 / 3, 1 / 3]),
     lambda rng, n: rng.uniform(-1, 1, n),
     lambda rng, n: rng.choice([-1.0, 1.0], n),
     lambda rng, n: rng.choice([-1.0, 0.25], n, p=[0.2, 0.8]),   # mean exactly 0, skewed: mostly small wins
     lambda rng, n: rng.normal(0, 0.05, n).clip(-1, 1),
-], ids=["uniform", "coin", "skewed", "small-noise"])
+], ids=["rare-failure", "two-point", "uniform", "coin", "skewed", "small-noise"])
 def test_sequential_false_accept_rate_under_the_null_with_peeking_after_every_seed(draw):
     rng = np.random.default_rng(1)
     n_sim, alpha = 2000, 0.05
-    hits = sum(se.sequential_test(draw(rng, 100), alpha)["accept"] for _ in range(n_sim))
+    hits = sum(se.sequential_test(draw(rng, 200), alpha)["accept"] for _ in range(n_sim))
     assert hits / n_sim <= alpha  # Ville's inequality: no Monte Carlo allowance needed
 
 
@@ -307,7 +416,7 @@ def test_cli_round_trip(ws, capsys):
     cand(ws, "baseline", skill=0.5)
     root = ["--root", str(ws)]
     assert main(root + ["init", "--evaluator", "evaluator.py", "--baseline", str(ws / "baseline.json"), "--vault",
-                        str(ws.parent / "vault"), "--dev-seeds", "0-4", "--heldout", "30", "--budget", "1000"]) == 0
+                        str(ws.parent / "vault"), "--dev-seeds", "0-4", "--heldout", "30", "--budget", "1000", "--test", "bootstrap"]) == 0
     assert main(root + ["verify"]) == 0
     good, bad = cand(ws, "good", skill=0.8, salt=1), cand(ws, "bad", skill=0.5, dev_bonus=0.4, salt=2)
     assert main(root + ["evaluate", str(good), "--budget", "1000"]) == 0

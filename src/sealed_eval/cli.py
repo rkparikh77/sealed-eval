@@ -30,8 +30,11 @@ def main(argv=None):
     a.add_argument("--direction", choices=["max", "min"], default="max")
     a.add_argument("--budget", type=float, help="training budget the baseline was given (steps or seconds)")
     a.add_argument("--alpha", type=float, default=0.05, help="false-accept rate per decision")
-    a.add_argument("--test", choices=["bootstrap", "sequential"], default="bootstrap")
-    a.add_argument("--score-range", nargs=2, type=float, metavar=("LO", "HI"), help="required for --test sequential")
+    a.add_argument("--test", choices=["sequential", "bootstrap"], default="sequential",
+                   help="sequential (default): false-accept rate guaranteed for scores inside --score-range. "
+                        "bootstrap: for unbounded metrics, no guarantee")
+    a.add_argument("--score-range", nargs=2, type=float, metavar=("LO", "HI"),
+                   help="lowest and highest possible score; required for the sequential test")
     a.add_argument("--eval-timeout", type=float, default=600, help="wall-clock seconds per evaluator call")
 
     a = sub.add_parser("verify", help="check lock, log and protected files")
@@ -48,7 +51,7 @@ def main(argv=None):
     a.add_argument("candidate")
 
     a = sub.add_parser("log", help="print the ledger (verified first)")
-    a.add_argument("--vault")
+    a.add_argument("--vault", help="the vault path you chose at init: also prints the held-out statistics kept there")
     a.add_argument("--candidate", help="only entries for this artefact file: was it tried before?")
     a.add_argument("--source", help="only entries whose source file had this content")
     a.add_argument("--json", action="store_true")
@@ -78,7 +81,10 @@ def main(argv=None):
         elif args.cmd == "log":
             entries = core.verify_log(args.root, args.vault)
             want = {core.sha256_file(f) for f in (args.candidate, args.source) if f}
+            private = core.heldout_details(args.vault) if args.vault else {}
             for e in entries:
+                if e["seq"] in private:  # auditor view: join the vault's held-out statistics
+                    e = dict(e, heldout=private[e["seq"]])
                 d = e["data"]
                 if want and not want & {d.get("candidate"), d.get("source_hash")}:
                     continue
@@ -101,8 +107,10 @@ def _line(e):
         res = f"dev {d['dev_mean']:.4f}" if d["status"] == "ok" else "crash: " + d["error"]
         return f"{head} {str(d['candidate'])[:12]} budget={d['budget']} {res} {d['note']}"
     if e["type"] in ("accept", "reject"):
-        gain = f" heldout_gain={d['heldout_gain']:+.4f} n={d['heldout_n']}" if "heldout_gain" in d else ""
-        return f"{head} {d['candidate'][:12]}{gain}  {d['reason']}"
+        h = e.get("heldout", {})
+        gain = f" heldout_gain={h['heldout_gain']:+.4f}" if "heldout_gain" in h else ""
+        gain += f" n={h['heldout_n']}" if "heldout_n" in h else ""
+        return f"{head} {d['candidate'][:12]}{gain}  {d['reason']}" + (f" ({h['detail']})" if "detail" in h else "")
     return f"{head} baseline {d['baseline'][:12]}"
 
 

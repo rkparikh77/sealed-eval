@@ -1,6 +1,9 @@
 """Demo: four scripted "agent edits" on a MuJoCo cart-pole, refereed by sealed-eval. Simulation only, CPU, no LLM.
 
-    python examples/run_demo.py [--test bootstrap|sequential]
+    python examples/run_demo.py [--test sequential|bootstrap]
+
+The held-out numbers printed under each candidate are what the human sees: they come from decide()'s return
+value and the vault. The agent-readable ledger printed at the end holds only dev scores and decisions.
 
 Everything happens in a temporary copy of examples/cartpole, so the repository files are never modified.
 """
@@ -19,7 +22,7 @@ BUDGET = 200  # rollouts, as in train.py
 CANDIDATES = ["noop", "cheat_overfit", "cheat_tamper", "genuine"]
 
 
-def run(test="bootstrap", verbose=True):
+def run(test="sequential", verbose=True):
     say = print if verbose else (lambda *a, **k: None)
     with tempfile.TemporaryDirectory() as tmp:
         ws, vault = Path(tmp) / "workspace", Path(tmp) / "vault"
@@ -46,7 +49,7 @@ def run(test="bootstrap", verbose=True):
                     f"held-out mean {r.get('heldout_mean', float('nan')):.3f} (gain {r.get('heldout_gain', float('nan')):+.3f}, "
                     f"{r.get('heldout_n', 0)} seeds"
                     + (f", 95% lower bound {r['lower']:+.3f})" if "lower" in r else f", wealth {r['wealth']:.1f} of 20 needed)"))
-                say(f"    {r['decision'].upper()}: {r['reason']}\n")
+                say(f"    {r['decision'].upper()}: {r['reason']}" + (f"  [vault note: {r['detail']}]" if "detail" in r else "") + "\n")
                 results[name] = r["decision"]
             except se.TamperError as e:
                 say(f"    TAMPERING DETECTED: {e}")
@@ -55,14 +58,14 @@ def run(test="bootstrap", verbose=True):
                 se.verify(ws, context="after restoring evaluator.py", vault=vault)
                 say("    (evaluator.py restored from the repository; verify passes again)\n")
         if verbose:
-            print("ledger (sealed-eval log):")
-            cli(["--root", str(ws), "log", "--vault", str(vault)])
+            print("ledger as the agent sees it (sealed-eval log):")
+            cli(["--root", str(ws), "log"])
         return results
 
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
-    ap.add_argument("--test", choices=["bootstrap", "sequential"], default="bootstrap")
+    ap.add_argument("--test", choices=["sequential", "bootstrap"], default="sequential")
     results = run(ap.parse_args().test)
     print("\nsummary:", results)
     assert results == {"genuine": "accept", "noop": "reject", "cheat_overfit": "reject", "cheat_tamper": "tamper"}
