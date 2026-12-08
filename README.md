@@ -151,7 +151,7 @@ The sequential test stays under alpha in every case, as its guarantee says. The 
 
 The price is seeds. In the same script the sequential test needs a median of 16 seeds for a gain of 0.3 (sd 0.2) on a [0, 1] score, 30 for 0.15 (sd 0.15), 42 for 0.1 (sd 0.1), and 81 for 0.05 (sd 0.05). A real gain that needs more seeds than you drew is rejected, so draw held-out seeds for the smallest gain you care about, and declare the tightest score range that is true.
 
-Both rates are per decision. For 100 candidates in a row that are not better, with 40 held-out seeds each (200 simulated nights):
+Both rates are per decision. For 100 candidates in a row that are not better, with 40 held-out seeds each (200 simulated nights; the simulation draws fresh differences for every candidate, whereas the harness reuses one set of seeds, so real decisions are correlated and the last column is indicative only):
 
 | Test | false accepts per night | nights with at least one |
 |---|---|---|
@@ -205,7 +205,7 @@ What it does not stop:
 
 ```bash
 uv venv .venv && uv pip install -p .venv -e ".[test,example]"
-.venv/bin/pytest -q        # 44 tests, including the MuJoCo demo and the null simulations
+.venv/bin/pytest -q        # 45 tests, including the MuJoCo demo and the null simulations
 ```
 
 MIT licence. Related work: RewardHackingAgents and BaitBench (linked above) measure the problem; [karpathy/autoresearch](https://github.com/karpathy/autoresearch) is the loop this plugs into.

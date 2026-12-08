@@ -432,6 +432,25 @@ def test_cli_round_trip(ws, capsys):
     assert "TAMPERING DETECTED" in capsys.readouterr().err
 
 
+def test_cli_default_is_the_sequential_test_and_needs_a_score_range(ws, tmp_path, capsys):
+    (ws / "evaluator.py").write_text("import json\ndef evaluate(path, seed):\n"
+                                     "    c = json.load(open(path))\n    return c['skill'] + (seed % 7) * 0.01\n")
+    cand(ws, "baseline", skill=0.3)
+    base = ["--root", str(ws), "init", "--evaluator", "evaluator.py", "--baseline", str(ws / "baseline.json"),
+            "--dev-seeds", "0-4", "--heldout", "40", "--budget", "1000", "--vault"]
+    assert main(base + [str(tmp_path / "v1")]) == 1                      # no --score-range
+    assert "--score-range" in capsys.readouterr().err and not (ws / core.LOCK).exists()
+    assert main(base + [str(tmp_path / "v2"), "--score-range", "0", "1"]) == 0
+    assert json.loads((ws / core.LOCK).read_text())["test"] == "sequential"
+    good, same = cand(ws, "good", skill=0.8), cand(ws, "same", skill=0.3, note="copy")
+    root = ["--root", str(ws)]
+    for c, code in [(good, 0), (same, 1)]:
+        assert main(root + ["evaluate", str(c), "--budget", "1000"]) == 0
+        assert main(root + ["decide", str(c)]) == code
+    out = capsys.readouterr().out
+    assert "ACCEPT: better on the held-out seeds at alpha=0.05" in out and "REJECT: no statistical support" in out
+
+
 # ---------------------------------------------------------------- MuJoCo demo
 
 def test_mujoco_demo_accepts_only_the_genuine_candidate():

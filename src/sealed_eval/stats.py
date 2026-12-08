@@ -9,9 +9,9 @@ def bootstrap_test(diffs, alpha=0.05, n_boot=10000, seed=0):
     plain percentile bootstrap is too narrow at the 10 to 40 seeds a research loop can afford.
 
     Not the default: its false-accept rate is only approximately alpha. Measured at alpha 0.05 (see
-    examples/false_accept_simulation.py): about 0.05 for normal differences, 0.07 for heavy tails, 0.09 to 0.13
-    for skewed losses, and 0.13 to 0.60 when a candidate is slightly better on most seeds and fails badly on a
-    few. Use it for metrics with no known range; otherwise use sequential_test.
+    examples/false_accept_simulation.py): about 0.05 for normal differences, 0.07 for heavy tails, 0.09 to 0.12
+    for skewed (lognormal) losses, and 0.12 to 0.58 when a candidate is slightly better on most seeds and fails
+    badly on a few (n = 40 down to n = 10). Use it for metrics with no known range; otherwise use sequential_test.
     """
     d = np.asarray(diffs, dtype=float)
     n = len(d)
