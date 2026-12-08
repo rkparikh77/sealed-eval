@@ -29,6 +29,8 @@ def main(argv=None):
     a.add_argument("--protect", nargs="*", default=[], help="more files to hash-lock (environment definitions, data)")
     a.add_argument("--direction", choices=["max", "min"], default="max")
     a.add_argument("--budget", type=float, help="training budget the baseline was given (steps or seconds)")
+    a.add_argument("--train-cmd", help="the one training command `evaluate --train` may run and time; fixed here, "
+                                        "signed into the lock")
     a.add_argument("--alpha", type=float, default=0.05, help="false-accept rate per decision")
     a.add_argument("--test", choices=["sequential", "bootstrap"], default="sequential",
                    help="sequential (default): false-accept rate guaranteed for scores inside --score-range. "
@@ -43,7 +45,8 @@ def main(argv=None):
     a = sub.add_parser("evaluate", help="register a candidate and score it on the dev seeds")
     a.add_argument("candidate")
     a.add_argument("--budget", type=float, help="training budget this candidate used (declared)")
-    a.add_argument("--train-cmd", help="let the harness run and time training, killed at the lock's budget in seconds")
+    a.add_argument("--train", action="store_true",
+                   help="run and time the training command fixed at init, killed at the lock's budget in seconds")
     a.add_argument("--source", help="file that identifies the change, e.g. train.py")
     a.add_argument("--note", default="")
 
@@ -61,13 +64,14 @@ def main(argv=None):
         if args.cmd == "init":
             heldout = int(args.heldout) if args.heldout.isdigit() else _seeds(args.heldout)
             core.init(args.root, args.evaluator, args.baseline, args.dev_seeds, heldout, args.vault, args.protect,
-                      args.direction, args.budget, args.alpha, args.test, args.score_range, args.eval_timeout)
+                      args.direction, args.budget, args.alpha, args.test, args.score_range, args.eval_timeout,
+                      train_cmd=args.train_cmd)
             print(f"sealed: {core.LOCK} written, secrets in {args.vault}")
         elif args.cmd == "verify":
             lock = core.verify(args.root, vault=args.vault)
             print(f"ok: {len(lock['protected'])} protected file(s) and the log are intact")
         elif args.cmd == "evaluate":
-            r = core.evaluate(args.root, args.candidate, args.budget, args.source, args.note, args.train_cmd)
+            r = core.evaluate(args.root, args.candidate, args.budget, args.source, args.note, args.train)
             if r["status"] != "ok":
                 print(f"crash: {r['error']}")
                 return 1

@@ -26,7 +26,7 @@ file names in brackets.
    baseline, never more. Save the result as one artefact file, for example `[candidate.json]`.
 3. Submit it and read your dev score:
    `sealed-eval evaluate [candidate.json] --budget [N] --source [train.py] --note "what I changed"`
-   (or let the referee time the training itself: `--train-cmd "python [train.py]"` instead of `--budget`).
+   (or let the referee run and time the training command it was given at init: `--train` instead of `--budget`).
 4. Ask for a decision: `sealed-eval decide [candidate.json]`
    - exit code 0, `ACCEPT`: commit your change. The candidate is the new incumbent.
    - exit code 1, `REJECT`: revert your change (`git checkout -- [train.py]`). The reason is in the log. It never

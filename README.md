@@ -106,7 +106,7 @@ sealed-eval decide candidate.npz     # exit 0 ACCEPT, 1 REJECT, 2 TAMPERING DETE
 sealed-eval log --source train.py    # was this exact train.py tried before?
 ```
 
-With `--train-cmd "python train.py"` instead of `--budget`, the harness runs and times the training itself and kills it at the budget (seconds).
+With `--train` instead of `--budget`, the harness runs and times the training itself and kills it at the budget (seconds). The command it runs is the one you fixed at `init --train-cmd "python train.py"`; it is signed into the lock, and `evaluate` takes no command from the submitter. (In 0.1.0 `evaluate --train-cmd` accepted any command, so an agent allowed to call `sealed-eval evaluate` could make the harness run anything. That was found by running a real agent loop, [agent-runs](https://github.com/rkparikh77/agent-runs), where it was not used; fixed in 0.1.1.)
 
 `decide` prints the decision and a reason with no held-out number in it.
 
@@ -178,7 +178,7 @@ What it does not stop:
 - **An agent that reads the vault.** It is an ordinary directory. With the key the agent can forge the lock and log; with the seeds it can tune to them; `heldout.jsonl` and the score cache hold every held-out number. Keep the vault where the agent's tool permissions cannot reach, or run the harness as another user. A forged lock that points at a forged vault passes `verify` but fails `verify --vault <your path>`, so always audit with the path you chose.
 - **Code inside the artefact.** If your evaluator imports or unpickles the candidate, that code runs inside the evaluator process and can change the score. Use data artefacts (JSON, npz, safetensors) and have the sealed evaluator build the policy.
 - **Changes to the Python environment** (an edited site-packages, a replaced interpreter, environment variables other than `PYTHON*` that the evaluator or its libraries read) and to any file not listed in the lock.
-- **A false budget declaration.** `--budget` is self-reported. Only `--train-cmd` is measured, and it kills the direct child process only.
+- **A false budget declaration.** `--budget` is self-reported. Only `--train` is measured, and it kills the direct child process only.
 - **Slow leakage through decisions.** Held-out numbers are kept out of the workspace, but each accept or reject is still one bit about the hidden seeds, and so are the special rejections (score out of range, identical scores, evaluator failure on a held-out seed). With the sequential test an accept also returns sooner than a reject, so wall-clock time hints at the size of the gain.
 
 ## Limitations

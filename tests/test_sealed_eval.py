@@ -331,13 +331,34 @@ def test_repeat_submissions_are_counted(ws):
 
 def test_train_cmd_is_timed_and_killed_at_the_budget(ws):
     import sys
-    seal(ws, budget=1.0)
+    (ws / "train.py").write_text("pass\n")
+    seal(ws, budget=1.0, train_cmd=f"{sys.executable} train.py")
     path = cand(ws, "c", skill=0.9, salt=1)
-    r = se.evaluate(ws, path, train_cmd=f"{sys.executable} -c pass")
+    r = se.evaluate(ws, path, train=True)
     assert r["status"] == "ok" and 0 < r["budget"] < 1.0
     assert se.decide(ws, path)["decision"] == "accept"
-    r = se.evaluate(ws, cand(ws, "d", skill=0.9), train_cmd=f"{sys.executable} -c 'import time; time.sleep(5)'")
+    (ws / "train.py").write_text("import time; time.sleep(5)\n")
+    r = se.evaluate(ws, cand(ws, "d", skill=0.9), train=True)
     assert r["status"] == "crash" and "timed out" in r["error"]
+
+
+def test_submitter_cannot_choose_the_command_the_harness_runs(ws, tmp_path):
+    # 0.1.0 took the command from `evaluate --train-cmd`, so anyone allowed to call evaluate could run anything
+    import sys
+    from sealed_eval.cli import main
+    marker = tmp_path / "ran"
+    seal(ws, budget=1.0)                                             # no training command fixed at init
+    with pytest.raises(ValueError, match="fixed at init"):
+        se.evaluate(ws, cand(ws, "c", skill=0.9), train=True)
+    with pytest.raises(SystemExit):                                  # the old flag is gone from `evaluate`
+        main(["--root", str(ws), "evaluate", str(cand(ws, "e", skill=0.9)),
+              "--train-cmd", f"{sys.executable} -c \"open(r'{marker}', 'w')\""])
+    assert not marker.exists()
+    lock = json.loads((ws / "sealed.lock.json").read_text())                    # the command is covered by the lock's signature
+    lock["train_cmd"] = "echo changed"
+    (ws / "sealed.lock.json").write_text(json.dumps(lock))
+    with pytest.raises(se.TamperError):
+        se.evaluate(ws, cand(ws, "f", skill=0.9), train=True)
 
 
 # ---------------------------------------------------------------- statistics

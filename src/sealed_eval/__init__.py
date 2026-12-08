@@ -4,4 +4,4 @@ from .stats import betting_wealth, bootstrap_test, sequential_test
 
 __all__ = ["TamperError", "init", "verify", "verify_log", "evaluate", "decide", "heldout_details",
            "bootstrap_test", "sequential_test", "betting_wealth"]
-__version__ = "0.1.0"
+__version__ = "0.1.1"

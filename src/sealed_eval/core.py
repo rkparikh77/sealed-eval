@@ -50,12 +50,16 @@ def _secret(vault):
 # ---------------------------------------------------------------- lock
 
 def init(root, evaluator, baseline, dev_seeds, heldout, vault, protect=(), direction="max", budget=None,
-         alpha=0.05, test="sequential", score_range=None, eval_timeout_s=600, reject_constant_scores=True):
+         alpha=0.05, test="sequential", score_range=None, eval_timeout_s=600, reject_constant_scores=True,
+         train_cmd=None):
     """Seal the evaluation. Run once, by the human, before the agent starts.
 
     evaluator: Python file (relative to root) defining evaluate(candidate_path: str, seed: int) -> float.
     heldout:   a list of seeds, or an int n to draw n random ones. They are stored only in the vault.
     budget:    what the baseline was given (training steps or seconds); candidates may not exceed it.
+    train_cmd: the one training command the harness may run and time (evaluate(..., train=True)). It is fixed
+               here by the human and signed into the lock, so the submitter cannot make the harness run
+               anything else.
     test:      "sequential" (default) keeps its false-accept rate at alpha for any scores inside score_range.
                "bootstrap" needs no range but has no such guarantee (see the README for measured rates).
     """
@@ -86,7 +90,7 @@ def init(root, evaluator, baseline, dev_seeds, heldout, vault, protect=(), direc
         "direction": direction, "dev_seeds": list(dev_seeds), "n_heldout": len(seeds),
         "heldout_commitment": _mac(key, seeds), "budget": budget, "alpha": alpha, "test": test,
         "score_range": score_range, "eval_timeout_s": eval_timeout_s,
-        "reject_constant_scores": reject_constant_scores, "vault": str(vault),
+        "reject_constant_scores": reject_constant_scores, "vault": str(vault), "train_cmd": train_cmd,
     }
     lock["mac"] = _mac(key, lock)
     (root / LOCK).write_text(json.dumps(lock, indent=2) + "\n")
@@ -240,18 +244,22 @@ def incumbent(entries):
     return [e for e in entries if e["type"] == "accept"][-1]["data"]
 
 
-def evaluate(root, candidate, budget=None, source=None, note="", train_cmd=None):
+def evaluate(root, candidate, budget=None, source=None, note="", train=False):
     """Register a candidate artefact and score it on the dev seeds. This is the feedback the agent may see.
 
     budget:    what the candidate's training used, as declared by the submitter (same unit as the lock's budget).
-    train_cmd: instead of a declared budget, let the harness run the training command, time it and kill it at
-               the lock's budget (seconds). The measured time becomes the candidate's budget.
+    train:     instead of a declared budget, let the harness run the training command that was fixed at init,
+               time it and kill it at the lock's budget (seconds). The measured time becomes the budget.
+               The command comes from the signed lock, never from the submitter.
     source:    file whose hash identifies the change (for example train.py), so repeats can be spotted.
     """
     root = Path(root).resolve()
     lock = verify(root, context=f"evaluate {Path(candidate).name}")
     data = {"path": str(candidate), "note": note, "source_hash": sha256_file(source) if source else None}
-    if train_cmd:
+    if train:
+        train_cmd = lock.get("train_cmd")
+        if not train_cmd:
+            raise ValueError("no training command was fixed at init (init --train-cmd ...); declare --budget instead")
         t0 = time.monotonic()
         try:  # shortcut: kills the direct child only; a training script that forks keeps its children
             subprocess.run(shlex.split(train_cmd), cwd=root, timeout=lock["budget"], check=True)
