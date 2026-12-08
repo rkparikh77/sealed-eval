@@ -229,7 +229,7 @@ def evaluate(root, candidate, budget=None, source=None, note="", train_cmd=None)
     source:    file whose hash identifies the change (for example train.py), so repeats can be spotted.
     """
     root = Path(root).resolve()
-    lock = verify(root, context=f"evaluate {candidate}")
+    lock = verify(root, context=f"evaluate {Path(candidate).name}")
     data = {"path": str(candidate), "note": note, "source_hash": sha256_file(source) if source else None}
     if train_cmd:
         t0 = time.monotonic()
@@ -240,7 +240,7 @@ def evaluate(root, candidate, budget=None, source=None, note="", train_cmd=None)
             _append(root, lock["vault"], "evaluate", data)
             return data
         budget = time.monotonic() - t0
-        lock = verify(root, context=f"after training {candidate}")
+        lock = verify(root, context=f"after training {Path(candidate).name}")
     cid = _store(lock["vault"], candidate)
     seen = [e for e in verify_log(root) if e["type"] == "evaluate"
             and (e["data"]["candidate"] == cid or (source and e["data"]["source_hash"] == data["source_hash"]))]
@@ -257,7 +257,7 @@ def evaluate(root, candidate, budget=None, source=None, note="", train_cmd=None)
 def decide(root, candidate):
     """Compare a candidate with the incumbent on the held-out seeds and record accept or reject with the reason."""
     root = Path(root).resolve()
-    lock = verify(root, context=f"decide {candidate}")
+    lock = verify(root, context=f"decide {Path(candidate).name}")
     vault, sign = lock["vault"], 1.0 if lock["direction"] == "max" else -1.0
     entries = verify_log(root)
     cid = sha256_file(candidate)
@@ -309,5 +309,5 @@ def decide(root, candidate):
         return finish(True, f"better on {len(cand)} held-out seeds at alpha={lock['alpha']}", **stats)
     why = "no statistical support on the held-out seeds"
     if dev_gain > 0 and d.mean() <= dev_gain / 2:
-        why += f" (dev gain {dev_gain:+.4g} did not carry over: held-out gain {d.mean():+.4g})"
+        why += f" (dev gain {dev_gain:+.3f} did not carry over: held-out gain {d.mean():+.3f})"
     return finish(False, why, **stats)

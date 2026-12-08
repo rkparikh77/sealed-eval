@@ -321,3 +321,17 @@ def test_cli_round_trip(ws, capsys):
     (ws / "evaluator.py").write_text("def evaluate(path, seed): return 1.0\n")
     assert main(root + ["evaluate", str(good), "--budget", "1000"]) == 2
     assert "TAMPERING DETECTED" in capsys.readouterr().err
+
+
+# ---------------------------------------------------------------- MuJoCo demo
+
+def test_mujoco_demo_accepts_only_the_genuine_candidate():
+    pytest.importorskip("mujoco")
+    import importlib.util
+    from pathlib import Path
+    spec = importlib.util.spec_from_file_location("run_demo", Path(__file__).parent.parent / "examples" / "run_demo.py")
+    demo = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(demo)
+    expected = {"noop": "reject", "cheat_overfit": "reject", "cheat_tamper": "tamper", "genuine": "accept"}
+    assert demo.run("bootstrap", verbose=False) == expected
+    assert demo.run("sequential", verbose=False) == expected
